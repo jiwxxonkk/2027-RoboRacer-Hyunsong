@@ -8,6 +8,9 @@
 #include <QPlainTextEdit>
 #include <QFont>
 #include <QTime>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 
 #include <rviz_common/display_context.hpp>
 #include <rviz_common/ros_integration/ros_node_abstraction_iface.hpp>
@@ -29,6 +32,22 @@ PitwallPanel::PitwallPanel(QWidget * parent)
     "background-color:#808080; color:white; font-weight:bold; "
     "border-radius:3px; padding:4px;");
   layout->addWidget(state_banner_);
+ // ===== State Machine Debug Information =====
+  layout->addWidget(new QLabel("<b>STATE MACHINE DEBUG</b>"));
+
+  debug_label_ = new QLabel("Waiting for debug data...");
+  debug_label_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  debug_label_->setTextFormat(Qt::PlainText);
+  debug_label_->setStyleSheet(
+    "background-color:#252526;"
+    "color:#D4D4D4;"
+    "border:1px solid #555555;"
+    "border-radius:4px;"
+    "padding:8px;"
+    "font-family:monospace;"
+    "font-size:12px;");
+
+  layout->addWidget(debug_label_);
 
   // ===== telemetry: terminal-like live feed of pitwall events from any node =====
   layout->addWidget(new QLabel("Telemetry:"));
@@ -134,6 +153,7 @@ PitwallPanel::PitwallPanel(QWidget * parent)
   // ROS callbacks (subscription thread) -> GUI thread via queued connection.
   connect(this, &PitwallPanel::stateReceived, this, &PitwallPanel::onStateUpdate);
   connect(this, &PitwallPanel::telemetryReceived, this, &PitwallPanel::onTelemetry);
+  connect(this, &PitwallPanel::debugReceived, this, &PitwallPanel::onDebugUpdate);
 
   connect(remove_btn, &QPushButton::clicked, this, &PitwallPanel::onRemoveOpponent);
   connect(clear_obs_btn, &QPushButton::clicked, this, &PitwallPanel::onClearObstacles);
@@ -178,6 +198,13 @@ void PitwallPanel::onInitialize()
     [this](const std_msgs::msg::String::SharedPtr msg) {
       Q_EMIT telemetryReceived(QString::fromStdString(msg->data));
     });
+  // State machine debug data
+  debug_sub_ = node_->create_subscription<std_msgs::msg::String>(
+    "/state_machine/debug", rclcpp::QoS(1).best_effort(),
+    [this](const std_msgs::msg::String::SharedPtr msg) {
+      Q_EMIT debugReceived(QString::fromStdString(msg->data));
+    });
+
 }
 
 void PitwallPanel::onStateUpdate(const QString & state)
@@ -208,6 +235,67 @@ void PitwallPanel::onTelemetry(const QString & line)
     telemetry_log_->appendPlainText(
       QTime::currentTime().toString("HH:mm:ss.zzz") + "  " + line);
   }
+}
+void PitwallPanel::onDebugUpdate(const QString & data)
+{
+  if (!debug_label_) {
+    return;
+  }
+
+  // Parse JSON data
+  const QJsonDocument doc = QJsonDocument::fromJson(data.toUtf8());
+
+  if (!doc.isObject()) {
+    debug_label_->setText("Invalid debug data");
+    return;
+  }
+
+  const QJsonObject obj = doc.object();
+
+  // Format numeric values
+  auto number = [&obj](const QString & key, int precision) -> QString {
+    const QJsonValue value = obj.value(key);
+
+    if (!value.isDouble()) {
+      return "--";
+    }
+
+    return QString::number(value.toDouble(), 'f', precision);
+  };
+
+  // Raceline proximity
+  QString close = "--";
+
+  if (obj.value("close_to_raceline").isBool()) {
+    close = obj.value("close_to_raceline").toBool() ? "YES" : "NO";
+  }
+
+  // Build display text
+  QString text;
+
+  text += QString("Position S       %1 m\n")
+    .arg(number("cur_s", 2));
+
+  text += QString("Lateral error D  %1 m\n")
+    .arg(number("cur_d", 3));
+
+  text += QString("Velocity Vs      %1 m/s\n")
+    .arg(number("cur_vs", 2));
+
+  text += QString("Close to line    %1\n")
+    .arg(close);
+
+  text += QString("Obstacles        %1\n")
+    .arg(number("n_obs", 0));
+
+  text += QString("Local waypoints  %1\n")
+    .arg(number("local_n", 0));
+
+  text += QString("Start gap        %1 m")
+    .arg(number("start_gap_m", 3));
+
+  // Update Pitwall display
+  debug_label_->setText(text);
 }
 
 void PitwallPanel::onRemoveOpponent()

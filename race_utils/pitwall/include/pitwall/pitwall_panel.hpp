@@ -34,10 +34,12 @@ Q_SIGNALS:
   // marshals it onto the Qt GUI thread — touching widgets off-thread is unsafe.
   void stateReceived(const QString & state);
   void telemetryReceived(const QString & line);
+  void debugReceived(const QString & data);
 
 private Q_SLOTS:
   void onStateUpdate(const QString & state);
   void onTelemetry(const QString & line);
+  void onDebugUpdate(const QString & data); 
   void onRemoveOpponent();
   void onClearObstacles();
   void onSpeedUp();
@@ -72,6 +74,9 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr state_sub_;
   // pitwall important-events feed -> telemetry box
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr events_sub_;
+  // State machine debug information
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr debug_sub_;
+
   QPushButton * ego_lidar_btn_ {nullptr};
   QPushButton * opp_lidar_btn_ {nullptr};
   QPushButton * scan_overlay_btn_ {nullptr};
@@ -79,7 +84,9 @@ private:
   QPushButton * joy_src_btn_ {nullptr};
   QPushButton * keyboard_src_btn_ {nullptr};
 
-  QLabel * state_banner_ {nullptr};          // top: current state, coloured per state
+  QLabel * state_banner_ {nullptr};    
+  // State machine debug display
+  QLabel * debug_label_ {nullptr};      // top: current state, coloured per state
   QPlainTextEdit * telemetry_log_ {nullptr}; // terminal-like live telemetry feed
   QString last_state_;
   QLabel * status_label_ {nullptr};
