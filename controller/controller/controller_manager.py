@@ -118,6 +118,10 @@ class ControllerManager(Node):
         self.predict_pub = self.create_publisher(MarkerArray, '/controller_prediction/markers', 10)
         self.publish_topic = self._get_param('drive_topic', '/vesc/high_level/ackermann_cmd')
         self.drive_pub = self.create_publisher(AckermannDriveStamped, self.publish_topic, 10)
+        # Pitwall debug: raw path reference speed
+        self.target_speed_pub = self.create_publisher(
+            Float32, '/controller/target_speed', 1)
+
         if self.measuring:
             self.measure_pub = self.create_publisher(Float32, '/controller/latency', 10)
 
@@ -371,6 +375,17 @@ class ControllerManager(Node):
 
         ack_msg = self.create_ack_msg(speed, acceleration, jerk, steering_angle)
         self.drive_pub.publish(ack_msg)
+
+        # Publish raw path reference speed for Pitwall
+        target_speed = float('nan')
+
+        if (self.state != "FTGONLY"
+                and self.waypoint_safety_counter < self.loop_rate / self.state_machine_rate * 10
+                and np.isfinite(self.controller.target_speed_debug)):
+            target_speed = float(self.controller.target_speed_debug)
+
+        self.target_speed_pub.publish(Float32(data=target_speed))
+
         if self.measuring:
             end = time.perf_counter()
             msg = Float32()

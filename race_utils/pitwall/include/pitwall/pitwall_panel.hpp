@@ -95,6 +95,7 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<ackermann_msgs::msg::AckermannDriveStamped>::SharedPtr command_sub_;
   rclcpp::Subscription<f110_msgs::msg::WpntArray>::SharedPtr local_wpnts_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr target_speed_sub_;
 
   QPushButton * ego_lidar_btn_ {nullptr};
   QPushButton * opp_lidar_btn_ {nullptr};

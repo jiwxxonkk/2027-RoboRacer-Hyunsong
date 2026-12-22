@@ -121,6 +121,7 @@ class Controller:
         self.i_gap = 0
         self.trailing_command = 2
         self.speed_command = None
+        self.target_speed_debug = float('nan')
         self.last_valid_speed = 0
         self.curvature_waypoints = 0
         self.current_steer_command = 0
@@ -407,6 +408,8 @@ class Controller:
         idx_la_position = self.nearest_waypoint(la_position, self.waypoint_array_in_map[:, :2])
         idx_la_position = np.clip(idx_la_position + offset, 0, len(self.waypoint_array_in_map) - 1)
         global_speed = self.waypoint_array_in_map[idx_la_position, 2]
+        # Store raw path reference speed for Pitwall
+        self.target_speed_debug = float(global_speed)
         cur_speed = self.speed_now
 
         if cur_speed < 0:

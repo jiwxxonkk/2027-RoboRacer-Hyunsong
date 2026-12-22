@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <cmath>
 
 #include <rviz_common/display_context.hpp>
 #include <rviz_common/ros_integration/ros_node_abstraction_iface.hpp>
@@ -296,6 +297,12 @@ void PitwallPanel::onInitialize()
         msg->drive.speed,
         msg->drive.steering_angle);
     });
+  // Ego target speed from Controller
+  target_speed_sub_ = node_->create_subscription<std_msgs::msg::Float32>(
+    "/controller/target_speed", rclcpp::QoS(1).best_effort(),
+    [this](const std_msgs::msg::Float32::SharedPtr msg) {
+      Q_EMIT targetSpeedReceived(msg->data);
+    });
 
 }
 
@@ -412,6 +419,11 @@ void PitwallPanel::onCommandUpdate(double speed, double steering)
 
 void PitwallPanel::onTargetSpeedUpdate(double speed)
 {
+  if (!std::isfinite(speed)) {
+    target_speed_label_->setText("-- m/s");
+    return;
+  }
+
   target_speed_label_->setText(
     QString::number(speed, 'f', 2) + " m/s");
 }
@@ -419,7 +431,8 @@ void PitwallPanel::onTargetSpeedUpdate(double speed)
 void PitwallPanel::onRemoveOpponent()
 {
   if (remove_pub_) {
-    remove_pub_->publish(std_msgs::msg::Empty());
+    remove_pub_->publish(std_msgs:
+      :msg::Empty());
     if (status_label_) {status_label_->setText("Removed opponent");}
   }
 }
