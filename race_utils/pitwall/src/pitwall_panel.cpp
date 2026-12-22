@@ -2,6 +2,7 @@
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QPushButton>
 #include <QLabel>
 #include <QFrame>
@@ -32,8 +33,65 @@ PitwallPanel::PitwallPanel(QWidget * parent)
     "background-color:#808080; color:white; font-weight:bold; "
     "border-radius:3px; padding:4px;");
   layout->addWidget(state_banner_);
+  // ===== Ego Information =====
+    layout->addWidget(new QLabel("<b>EGO INFORMATION</b>"));
+
+  auto * ego_info_frame = new QFrame;
+  ego_info_frame->setStyleSheet(
+    "QFrame {"
+    "background-color:#252526;"
+    "border:1px solid #555555;"
+    "border-radius:4px;"
+    "}"
+    "QLabel {"
+    "color:#D4D4D4;"
+    "border:none;"
+    "font-family:monospace;"
+    "font-size:12px;"
+    "}");
+
+  auto * ego_grid = new QGridLayout(ego_info_frame);
+  ego_grid->setContentsMargins(8, 6, 8, 6);
+  ego_grid->setVerticalSpacing(3);
+  ego_grid->setColumnStretch(0, 1);
+
+  // Create value labels
+  current_speed_label_ = new QLabel("-- m/s");
+  target_speed_label_ = new QLabel("-- m/s");
+  command_speed_label_ = new QLabel("-- m/s");
+  steering_label_ = new QLabel("-- deg");
+
+  // Current speed
+  ego_grid->addWidget(new QLabel("Current speed"), 0, 0);
+  ego_grid->addWidget(current_speed_label_, 0, 1, Qt::AlignRight);
+
+  // Target speed
+  ego_grid->addWidget(new QLabel("Target speed"), 1, 0);
+  ego_grid->addWidget(target_speed_label_, 1, 1, Qt::AlignRight);
+
+  // Command speed
+  ego_grid->addWidget(new QLabel("Command speed"), 2, 0);
+  ego_grid->addWidget(command_speed_label_, 2, 1, Qt::AlignRight);
+
+  // Steering command
+  ego_grid->addWidget(new QLabel("Steering command"), 3, 0);
+  ego_grid->addWidget(steering_label_, 3, 1, Qt::AlignRight);
+
+  layout->addWidget(ego_info_frame);
+
  // ===== State Machine Debug Information =====
-  layout->addWidget(new QLabel("<b>STATE MACHINE DEBUG</b>"));
+  auto * debug_toggle_btn = new QPushButton(
+    "[-] STATE MACHINE DEBUG");
+
+  debug_toggle_btn->setCheckable(true);
+  debug_toggle_btn->setChecked(true);
+
+  debug_toggle_btn->setStyleSheet(
+    "text-align:left;"
+    "font-weight:bold;"
+    "padding:5px;");
+
+  layout->addWidget(debug_toggle_btn);
 
   debug_label_ = new QLabel("Waiting for debug data...");
   debug_label_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -48,6 +106,15 @@ PitwallPanel::PitwallPanel(QWidget * parent)
     "font-size:12px;");
 
   layout->addWidget(debug_label_);
+  // Toggle State Machine Debug visibility
+  connect(debug_toggle_btn, &QPushButton::toggled, this,
+    [this, debug_toggle_btn](bool checked) {
+      debug_label_->setVisible(checked);
+
+      debug_toggle_btn->setText(
+        checked ? "[-] STATE MACHINE DEBUG"
+                : "[+] STATE MACHINE DEBUG");
+    });
 
   // ===== telemetry: terminal-like live feed of pitwall events from any node =====
   layout->addWidget(new QLabel("Telemetry:"));
@@ -154,6 +221,15 @@ PitwallPanel::PitwallPanel(QWidget * parent)
   connect(this, &PitwallPanel::stateReceived, this, &PitwallPanel::onStateUpdate);
   connect(this, &PitwallPanel::telemetryReceived, this, &PitwallPanel::onTelemetry);
   connect(this, &PitwallPanel::debugReceived, this, &PitwallPanel::onDebugUpdate);
+  // Ego information signal connections
+  connect(this, &PitwallPanel::odomReceived,
+    this, &PitwallPanel::onOdomUpdate);
+
+  connect(this, &PitwallPanel::commandReceived,
+    this, &PitwallPanel::onCommandUpdate);
+
+  connect(this, &PitwallPanel::targetSpeedReceived,
+    this, &PitwallPanel::onTargetSpeedUpdate);
 
   connect(remove_btn, &QPushButton::clicked, this, &PitwallPanel::onRemoveOpponent);
   connect(clear_obs_btn, &QPushButton::clicked, this, &PitwallPanel::onClearObstacles);
@@ -203,6 +279,22 @@ void PitwallPanel::onInitialize()
     "/state_machine/debug", rclcpp::QoS(1).best_effort(),
     [this](const std_msgs::msg::String::SharedPtr msg) {
       Q_EMIT debugReceived(QString::fromStdString(msg->data));
+    });
+  // Ego current speed
+  odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+    "/car_state/odom", rclcpp::QoS(1).best_effort(),
+    [this](const nav_msgs::msg::Odometry::SharedPtr msg) {
+      Q_EMIT odomReceived(msg->twist.twist.linear.x);
+    });
+
+  // Ego command speed and steering angle
+  command_sub_ = node_->create_subscription<
+    ackermann_msgs::msg::AckermannDriveStamped>(
+    "/vesc/ackermann_cmd", rclcpp::QoS(1).best_effort(),
+    [this](const ackermann_msgs::msg::AckermannDriveStamped::SharedPtr msg) {
+      Q_EMIT commandReceived(
+        msg->drive.speed,
+        msg->drive.steering_angle);
     });
 
 }
@@ -296,6 +388,32 @@ void PitwallPanel::onDebugUpdate(const QString & data)
 
   // Update Pitwall display
   debug_label_->setText(text);
+}
+// ===== Ego Information Update =====
+
+void PitwallPanel::onOdomUpdate(double speed)
+{
+  current_speed_label_->setText(
+    QString::number(speed, 'f', 2) + " m/s");
+}
+
+void PitwallPanel::onCommandUpdate(double speed, double steering)
+{
+  // Command speed
+  command_speed_label_->setText(
+    QString::number(speed, 'f', 2) + " m/s");
+
+  // Convert radians to degrees
+  const double steering_deg = steering * 180.0 / 3.141592653589793;
+
+  steering_label_->setText(
+    QString::number(steering_deg, 'f', 2) + " deg");
+}
+
+void PitwallPanel::onTargetSpeedUpdate(double speed)
+{
+  target_speed_label_->setText(
+    QString::number(speed, 'f', 2) + " m/s");
 }
 
 void PitwallPanel::onRemoveOpponent()

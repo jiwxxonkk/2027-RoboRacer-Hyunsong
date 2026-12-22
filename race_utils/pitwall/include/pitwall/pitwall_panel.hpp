@@ -7,6 +7,10 @@
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <ackermann_msgs/msg/ackermann_drive_stamped.hpp>
+#include <f110_msgs/msg/wpnt_array.hpp>
+
 
 class QPushButton;
 class QLabel;
@@ -36,10 +40,21 @@ Q_SIGNALS:
   void telemetryReceived(const QString & line);
   void debugReceived(const QString & data);
 
+  // Ego information signals
+  void odomReceived(double speed);
+  void commandReceived(double speed, double steering);
+  void targetSpeedReceived(double speed);
+
 private Q_SLOTS:
   void onStateUpdate(const QString & state);
   void onTelemetry(const QString & line);
   void onDebugUpdate(const QString & data); 
+
+  // Ego information slots
+  void onOdomUpdate(double speed);
+  void onCommandUpdate(double speed, double steering);
+  void onTargetSpeedUpdate(double speed);
+
   void onRemoveOpponent();
   void onClearObstacles();
   void onSpeedUp();
@@ -76,6 +91,10 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr events_sub_;
   // State machine debug information
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr debug_sub_;
+  // Ego information subscribers
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<ackermann_msgs::msg::AckermannDriveStamped>::SharedPtr command_sub_;
+  rclcpp::Subscription<f110_msgs::msg::WpntArray>::SharedPtr local_wpnts_sub_;
 
   QPushButton * ego_lidar_btn_ {nullptr};
   QPushButton * opp_lidar_btn_ {nullptr};
@@ -85,6 +104,12 @@ private:
   QPushButton * keyboard_src_btn_ {nullptr};
 
   QLabel * state_banner_ {nullptr};    
+  // Ego information display
+  QLabel * current_speed_label_ {nullptr};
+  QLabel * target_speed_label_ {nullptr};
+  QLabel * command_speed_label_ {nullptr};
+  QLabel * steering_label_ {nullptr};
+
   // State machine debug display
   QLabel * debug_label_ {nullptr};      // top: current state, coloured per state
   QPlainTextEdit * telemetry_log_ {nullptr}; // terminal-like live telemetry feed

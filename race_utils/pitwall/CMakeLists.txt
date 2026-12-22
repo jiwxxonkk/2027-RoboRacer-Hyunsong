@@ -13,6 +13,9 @@ find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(ackermann_msgs REQUIRED)
+find_package(f110_msgs REQUIRED)
 find_package(rviz_common REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
@@ -36,7 +39,15 @@ target_include_directories(pitwall_panel PUBLIC
 # QT_NO_KEYWORDS avoids clashes between Qt's signals/slots/emit and other libs.
 target_compile_definitions(pitwall_panel PRIVATE QT_NO_KEYWORDS)
 target_link_libraries(pitwall_panel Qt5::Widgets Qt5::Core)
-ament_target_dependencies(pitwall_panel rclcpp rviz_common pluginlib std_msgs)
+ament_target_dependencies(pitwall_panel
+  rclcpp
+  rviz_common
+  pluginlib
+  std_msgs
+  nav_msgs
+  ackermann_msgs
+  f110_msgs
+)
 # Register the panel with RViz via pluginlib (base package: rviz_common).
 pluginlib_export_plugin_description_file(rviz_common plugin_description.xml)
 

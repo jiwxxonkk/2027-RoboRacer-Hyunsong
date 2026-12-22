@@ -17,6 +17,10 @@
 
   <depend>rclcpp</depend>
   <depend>std_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>ackermann_msgs</depend>
+  <depend>f110_msgs</depend>
+
 
   <!-- RViz Sim Control + telemetry panel -->
   <depend>rviz_common</depend>
