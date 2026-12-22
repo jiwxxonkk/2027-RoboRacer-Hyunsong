@@ -431,8 +431,7 @@ void PitwallPanel::onTargetSpeedUpdate(double speed)
 void PitwallPanel::onRemoveOpponent()
 {
   if (remove_pub_) {
-    remove_pub_->publish(std_msgs:
-      :msg::Empty());
+    remove_pub_->publish(std_msgs::msg::Empty());
     if (status_label_) {status_label_->setText("Removed opponent");}
   }
 }
