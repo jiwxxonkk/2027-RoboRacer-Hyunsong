@@ -143,7 +143,7 @@ class ControllerManager(Node):
 
         # Subscribers
         self.create_subscription(BehaviorStrategy, '/behavior_strategy', self.behavior_cb, 10)
-        self.create_subscription(Odometry, '/car_state/odom', self.odom_cb, 10)
+        self.create_subscription(Odometry, '/car_state/odom', self.odom_cb, 1)
         self.create_subscription(Imu, '/imu/data', self.imu_cb, 10)
         self.create_subscription(Odometry, '/car_state/odom_frenet', self.car_state_frenet_cb, 10)
         self.create_subscription(LaserScan, '/scan', self.scan_cb, qos_profile_sensor_data)

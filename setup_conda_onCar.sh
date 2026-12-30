@@ -190,9 +190,11 @@ env -i HOME="$HOME" USER="${USER:-$(id -un)}" TERM="${TERM:-xterm}" \
     source "'"$CONDA_BASE"'/etc/profile.d/conda.sh"
     conda activate "'"$ENV_NAME"'"
     export PYTHONNOUSERSITE=1
-    cd "'"$WS"'" && colcon build --symlink-install \
-        --base-paths "src/'"$(basename "$REPO")"'" \
-        --cmake-args -DCMAKE_BUILD_TYPE=Release
+    cd "'"$WS"'" && MAKEFLAGS="-j1" colcon build \
+    --executor sequential \
+    --symlink-install \
+    --base-paths "src/'"$(basename "$REPO")"'" \
+    --cmake-args -DCMAKE_BUILD_TYPE=Release
   '
 
 say "done. Open a NEW shell (or 'source ~/.bashrc') then run:  unicorn"

@@ -28,7 +28,7 @@ class PoseToOdomNode(Node):
         odom.pose.covariance[14] = 1e6    # z  (unused in 2D)
         odom.pose.covariance[21] = 1e6    # roll  (unused in 2D)
         odom.pose.covariance[28] = 1e6    # pitch (unused in 2D)
-        odom.pose.covariance[35] = 0.01   # yaw
+        odom.pose.covariance[35] = 0.001   # yaw
         self.pub.publish(odom)
 
 

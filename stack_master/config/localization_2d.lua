@@ -20,11 +20,14 @@ TRAJECTORY_BUILDER_2D.ceres_scan_matcher.rotation_weight = 0.1 -- mapping: defau
 TRAJECTORY_BUILDER.pure_localization_trimmer = {
   max_submaps_to_keep = 3,
 }
-POSE_GRAPH.optimize_every_n_nodes = 3         -- mapping: 100; should be low for localization
+POSE_GRAPH.optimize_every_n_nodes = 10         -- mapping: 100; should be low for localization
 
 POSE_GRAPH.constraint_builder.fast_correlative_scan_matcher.linear_search_window = 2.  -- default: 7
 POSE_GRAPH.constraint_builder.fast_correlative_scan_matcher.angular_search_window = math.rad(30.)
-POSE_GRAPH.constraint_builder.sampling_ratio = 0.3
+POSE_GRAPH.constraint_builder.sampling_ratio = 0.05
 
+
+POSE_GRAPH.constraint_builder.max_constraint_distance = 3.
+TRAJECTORY_BUILDER_2D.motion_filter.max_angle_radians = math.rad(1.)
 
 return options

@@ -26,6 +26,8 @@
        description="Overtake planner to run and listen to: lane_change (lane_change_planner) or sqp (sqp_planner)"/>
   <arg name="control_topic" default="/local_waypoints"
        description="WpntArray the controller follows: /local_waypoints (state-machine output w/ avoidance) or /global_waypoints (robust raceline)"/>
+  <arg name="solo" default="false"
+       description="true ONLY when no other car or obstacle is on the track (트랙에 다른 차나 장애물이 없을 때만): follows the global raceline and skips perception, planners and opponent prediction to free CPU. The car will NOT avoid or brake for anything"/>
   <arg name="vis_lane_change" default="false"
        description="Show lane_change_planner's matplotlib lane-visualization window at startup (blocks on plt.show()); off by default"/>
   <!-- sim -> SIM config (racecar_f110.ini + veh_dyn_info); real hardware -> CAR. Folder name == racecar_version. -->
@@ -46,6 +48,12 @@
     <arg name="virtual" value="$(var virtual)"/>
   </include>
 
+  <!-- solo:=true starts none of the nodes in the solo groups below; the state machine
+       then stays in GB_TRACK (config/solo_params.yaml) and needs none of their topics. -->
+  <let name="solo_params" value="$(find-pkg-share stack_master)/config/state_machine_params.yaml" unless="$(var solo)"/>
+  <let name="solo_params" value="$(find-pkg-share stack_master)/config/solo_params.yaml"          if="$(var solo)"/>
+
+  <group unless="$(var solo)">
   <!-- ===== Perception: LiDAR obstacle detection (C++) + tracking (Python) =====
        detect publishes /detect/raw_obstacles (Frenet filled at the source);
        tracking reads it and publishes /tracking/obstacles_raw. tracking_merger
@@ -62,17 +70,20 @@
     <param from="$(find-pkg-share stack_master)/config/opponent_tracker_params.yaml"/>
     <remap from="/tracking/obstacles" to="$(var tracking_out)"/>
   </node>
+  </group>
 
   <!-- ===== State machine: the racing brain ===== -->
   <node pkg="state_machine" exec="state_machine" name="state_machine" output="screen">
     <param from="$(find-pkg-share stack_master)/config/state_machine_params.yaml"/>
+    <param from="$(var solo_params)"/>
     <param name="sim"             value="$(var sim)"/>
     <param name="racecar_version" value="$(var racecar_version)"/>
-    <param name="timetrials_only" value="false"/>
+    <param name="timetrials_only" value="$(var solo)"/>
     <param name="ot_planner"      value="$(var ot_planner)"/>
     <param name="map"             value="$(var map)"/>
   </node>
 
+  <group unless="$(var solo)">
   <!-- Recovery planner -> /planner/recovery/wpnts -->
   <node pkg="recovery_spliner" exec="recovery_spliner_node" name="recovery_spliner_node" output="screen"/>
 
@@ -104,6 +115,7 @@
   <node pkg="gp_traj_predictor" exec="opponent_trajectory"       name="OpponentHalflap"                output="screen"/>
   <node pkg="gp_traj_predictor" exec="gaussian_process_opp_traj" name="GP_trajectory"                  output="screen" launch-prefix="taskset -c 1"/>
   <node pkg="gp_traj_predictor" exec="opp_prediction"           name="opponent_propagation_predictor" output="screen"/>
+  </group>
 
   <!-- ===== Control: L1 / Pure-Pursuit controller (ROS2 port of the ROS1 controller_manager) =====
        Subscribes /behavior_strategy + car state, publishes high_level/ackermann_cmd

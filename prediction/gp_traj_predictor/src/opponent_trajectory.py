@@ -316,7 +316,7 @@ class Opponent_Trajectory(PredictionNode):
                             traversed_distance = 0
 
 
-                rate.sleep()
+            rate.sleep()
 
 #########################HELPER FUNCTIONS######################################
 

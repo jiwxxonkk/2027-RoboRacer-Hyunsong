@@ -72,6 +72,8 @@
     <node pkg="stack_master" exec="set_initial_pose_node.py" name="set_initial_pose_node" output="screen">
       <param name="config_dir" value="$(var cartographer_config_dir)"/>
       <param name="config_base" value="$(var lua_file)"/>
+      <!-- snaps the clicked pose to the map with the laser scan; remove to use raw clicks -->
+      <param name="pbstream"    value="$(var pbstream_file)"/>
     </node>
 
     <node pkg="stack_master" exec="pose_to_odom_node.py" name="pose_to_odom_node" output="screen">

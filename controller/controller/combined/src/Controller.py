@@ -512,7 +512,7 @@ class Controller:
         if self.start_mode:
             return steer
 
-        factor = np.exp(np.log(2)*lateral_error)
+        factor = np.exp(np.log(1.2)*lateral_error)
 
         steer *= factor
         return steer

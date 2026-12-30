@@ -1,0 +1,5 @@
+# Overrides for race.launch.xml solo:=true (loaded after state_machine_params.yaml).
+# Without planners the only valid path source is the global raceline.
+state_machine:
+  ros__parameters:
+    force_GBTRACK: true

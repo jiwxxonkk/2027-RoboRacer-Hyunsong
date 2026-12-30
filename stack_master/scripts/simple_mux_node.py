@@ -25,8 +25,8 @@ class SimpleMuxNode(Node):
         self.declare_parameter('scan_topic',                     '/scan')
         self.declare_parameter('odom_topic',                     '/vesc/odom')
         self.declare_parameter('rate_hz',                        50.0)
-        self.declare_parameter('joy_max_speed',                  4.0)
-        self.declare_parameter('joy_max_steer',                  0.4)
+        self.declare_parameter('joy_max_speed',                  1.5)
+        self.declare_parameter('joy_max_steer',                  0.45)
         self.declare_parameter('joy_freshness_threshold',        1.0)
         self.declare_parameter('servo_min',                      0.15)
         self.declare_parameter('servo_max',                      0.85)
@@ -132,19 +132,30 @@ class SimpleMuxNode(Node):
         if self.use_keyboard:
             self._handle_joy(msg)
 
+    
     def _handle_joy(self, msg):
-        use_human = msg.buttons[4] if len(msg.buttons) > 4 else False
-        use_auto  = msg.buttons[5] if len(msg.buttons) > 5 else False
+        use_human = bool(msg.buttons[1]) if len(msg.buttons) > 1 else False
+        use_auto = bool(msg.buttons[0]) if len(msg.buttons) > 0 else False
 
+        # 버튼은 모드만 선택
         if use_human:
-            drive = AckermannDriveStamped()
-            drive.header.stamp = self.get_clock().now().to_msg()
-            drive.drive.steering_angle = msg.axes[3] * self.max_steer if len(msg.axes) > 3 else 0.0
-            drive.drive.speed          = msg.axes[1] * self.max_speed  if len(msg.axes) > 1 else 0.0
-            self.human_drive   = drive
-            self.current_host  = 'humandrive'
+            self.current_host = 'humandrive'
         elif use_auto:
             self.current_host = 'autodrive'
+
+        # 버튼을 놓아도 수동 모드에서는 명령을 계속 갱신
+        if self.current_host == 'humandrive':
+            drive = AckermannDriveStamped()
+            drive.header.stamp = self.get_clock().now().to_msg()
+
+            drive.drive.steering_angle = (
+                msg.axes[3] * self.max_steer if len(msg.axes) > 3 else 0.0
+            )
+            drive.drive.speed = (
+                msg.axes[1] * self.max_speed if len(msg.axes) > 1 else 0.0
+            )
+
+            self.human_drive = drive
 
 
 def main(args=None):

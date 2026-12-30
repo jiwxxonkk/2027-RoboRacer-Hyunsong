@@ -1,0 +1,6 @@
+image: a1223.png
+resolution: 0.050000
+origin: [-1.559303, -2.810368, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
