@@ -89,12 +89,24 @@ class OvertakingInterpolator(Node):
 
     def glb_wpnts_og_cb(self, data: WpntArray):
         """Saves the global waypoints (minimum curvature)."""
+        if len(data.wpnts) < 1:
+            self.glb_wpnts_og = None
+            self.need_to_reinterpolate = True
+            self.get_logger().error("Too few og waypoints", throttle_duration_sec=5.0)
+            return
+        if self.glb_wpnts_og is None or len(data.wpnts) != len(self.glb_wpnts_og.wpnts):
+            self.need_to_reinterpolate = True
         self.waypoints = np.array([[wpnt.x_m, wpnt.y_m, wpnt.psi_rad] for wpnt in data.wpnts])
         self.glb_wpnts_og = data
         self.max_gb_speed = np.max(np.array([wpnt.vx_mps for wpnt in data.wpnts]))
 
     def glb_wpnts_cb(self, data: WpntArray):
         """Saves the global waypoints (scaled minimum curvature)."""
+        if len(data.wpnts) < 4:
+            self.glb_wpnts_scaled = None
+            self.need_to_reinterpolate = True
+            self.get_logger().error("Too few scaled waypoints", throttle_duration_sec=5.0)
+            return
         self.glb_wpnts_scaled = data
         coords = np.array(
             [[wpnt.s_m, wpnt.x_m, wpnt.y_m] for wpnt in data.wpnts]
@@ -105,6 +117,11 @@ class OvertakingInterpolator(Node):
 
     def glb_wpnts_sp_cb(self, data: WpntArray):
         """Saves the global waypoints (shortest path)."""
+        if len(data.wpnts) < 4:
+            self.glb_wpnts_sp_og = None
+            self.need_to_reinterpolate = True
+            self.get_logger().error("Too few sp_og waypoints", throttle_duration_sec=5.0)
+            return
         self.glb_wpnts_sp_og = data
         coords = np.array(
             [[wpnt.s_m, wpnt.x_m, wpnt.y_m, wpnt.vx_mps] for wpnt in data.wpnts]
@@ -186,27 +203,54 @@ class OvertakingInterpolator(Node):
         return converter
 
     def get_interpolating_schedule(self):
-        length_wpnts = len(self.glb_wpnts_og.wpnts)
-        schedule = np.zeros(length_wpnts)
-        # this is the switching sector length, longer is smoother, unit is 0.1 m
-        switching_sec_len = self.spline_len
+        count = len(self.glb_wpnts_og.wpnts)
+        if not count or self.spline_len <= 0 or self.n_sectors <= 0:
+            self.get_logger().error(
+                f"Invalid OT schedule: waypoints={count}, spline_len={self.spline_len}, "
+                f"n_sectors={self.n_sectors}", throttle_duration_sec=5.0)
+            return None
 
+        schedule = np.zeros(count)
         for i in range(self.n_sectors):
-            sector = f"Overtaking_sector{i}"
-            if self.sectors_params[sector]['ot_flag']:
-                if self.prev_sector_overtaking(i):
-                    schedule[self.sectors_params[sector]['start']:self.sectors_params[sector]['start']+switching_sec_len-1] = 1
-                else:
-                    for j in range(switching_sec_len):
-                        schedule[self.sectors_params[sector]['start']+j] = self.interpolating_function(j, switching_sec_len, mode='sigmoid')
+            name = f"Overtaking_sector{i}"
+            sector = self.sectors_params[name]
+            start, end = sector['start'], sector['end']
+            # Disabled sectors are still indexed by publish_sector_markers.
+            if not 0 <= start <= end < count:
+                self.get_logger().error(
+                    f"Invalid {name}: start={start}, end={end}, waypoints={count}",
+                    throttle_duration_sec=5.0)
+                return None
+            if not sector['ot_flag']:
+                continue
 
-                if self.next_sector_overtaking(i):
-                    schedule[self.sectors_params[sector]['end']-switching_sec_len+1:self.sectors_params[sector]['end']+1] = 1
-                else:
-                    for j in range(1, switching_sec_len+1):
-                        schedule[self.sectors_params[sector]['end']-j] = self.interpolating_function(j, switching_sec_len, mode='sigmoid')
+            prev_ot = self.prev_sector_overtaking(i)
+            next_ot = self.next_sector_overtaking(i)
+            if prev_ot and next_ot:
+                schedule[start:end + 1] = 1.0
+                continue
 
-                schedule[self.sectors_params[sector]['start']+switching_sec_len-1:self.sectors_params[sector]['end']-switching_sec_len+1] = 1
+            # End is inclusive. Reserve room for both ramps and the exit endpoint.
+            width = min(self.spline_len, (end - start) // 2)
+            if width < 1:
+                self.get_logger().error(
+                    f"{name} too short for OT transition: [{start}, {end}]",
+                    throttle_duration_sec=5.0)
+                return None
+            if width != self.spline_len:
+                self.get_logger().warning(
+                    f"{name}: spline_len reduced from {self.spline_len} to {width}",
+                    throttle_duration_sec=5.0)
+
+            schedule[start:end + 1] = 1.0
+            if not prev_ot:
+                # The original central plateau starts at start + width - 1.
+                for j in range(width - 1):
+                    schedule[start + j] = self.interpolating_function(j, width, mode='sigmoid')
+            if not next_ot:
+                schedule[end] = 0.0
+                for j in range(1, width):
+                    schedule[end - j] = self.interpolating_function(j, width, mode='sigmoid')
 
         return schedule
 
@@ -370,14 +414,22 @@ class OvertakingInterpolator(Node):
     def interpolate_points(self):
         """Scales / interpolates the global waypoints."""
         # we need to wait the global waitpoint scaled, otherwise we might use old ones
-        if self.glb_wpnts_scaled is None:
-            return
+        if self.glb_wpnts_scaled is None or self.glb_wpnts_og is None or self.glb_wpnts_sp_og is None:
+            return False
+        if len(self.glb_wpnts_scaled.wpnts) != len(self.glb_wpnts_og.wpnts):
+            self.get_logger().error("Original and scaled waypoint counts differ",
+                                    throttle_duration_sec=5.0)
+            self.need_to_reinterpolate = True
+            return False
         if self.need_to_reinterpolate:
             schedule = self.get_interpolating_schedule()
+            if schedule is None:
+                return False
             self.interpolate_line(schedule)
             self.recalculate_ot_s()
 
             self.need_to_reinterpolate = False
+        return True
 
     def publish_spline_markers(self):
         max_vx_mps = self.max_gb_speed
@@ -461,7 +513,8 @@ class OvertakingInterpolator(Node):
         self.sector_pub.publish(sec_markers)
 
     def loop_cb(self):
-        self.interpolate_points()
+        if not self.interpolate_points():
+            return
         self.ot_points_pub.publish(self.interp_wpnt)
         self.publish_spline_markers()
         self.publish_sector_markers()
