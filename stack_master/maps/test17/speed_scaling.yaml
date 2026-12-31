@@ -1,0 +1,53 @@
+speed_sector_tuner:
+  ros__parameters:
+    save_params: false
+    global_limit: 2.0
+    n_sectors: 8
+    Sector0:
+      start: 0
+      end: 41
+      scaling: 1.0
+      only_FTG: false
+      no_FTG: false
+    Sector1:
+      start: 42
+      end: 131
+      scaling: 1.4
+      only_FTG: false
+      no_FTG: false
+    Sector2:
+      start: 132
+      end: 176
+      scaling: 1.1
+      only_FTG: false
+      no_FTG: false
+    Sector3:
+      start: 177
+      end: 212
+      scaling: 1.0
+      only_FTG: false
+      no_FTG: false
+    Sector4:
+      start: 213
+      end: 233
+      scaling: 0.7
+      only_FTG: false
+      no_FTG: false
+    Sector5:
+      start: 234
+      end: 259
+      scaling: 0.8
+      only_FTG: false
+      no_FTG: false
+    Sector6:
+      start: 260
+      end: 291
+      scaling: 0.9
+      only_FTG: false
+      no_FTG: false
+    Sector7:
+      start: 292
+      end: 317
+      scaling: 1.0
+      only_FTG: false
+      no_FTG: false

@@ -14,6 +14,7 @@ ament/rclpy structural idioms.
 """
 import os
 import time
+import copy
 import json
 import configparser
 
@@ -46,6 +47,10 @@ from state_machine.states_types import StateType
 from state_machine import states
 from state_machine import state_transitions
 from state_machine.state_machine_params import StateMachineParams
+
+# Seconds between RViz updates of the local path (display only; the path itself is
+# published every loop).
+MARKER_PERIOD = 0.2
 
 try:
     # if we are in the car, vesc msgs are built and we read them
@@ -122,6 +127,8 @@ class StateMachine(Node):
     This state machine subscribes to topics and calculates flags/conditions.
     State transitions and state behaviors are described in `transitions.py` and `states.py`
     """
+
+    _last_draw = -1.0  # time.monotonic() of the last local-path marker update
 
     def __init__(self) -> None:
         super().__init__(
@@ -334,7 +341,7 @@ class StateMachine(Node):
         qos = QoSProfile(depth=10)
 
         # SUBSCRIPTIONS
-        self.create_subscription(Odometry, "/car_state/odom", self.odom_cb, qos)
+        self.create_subscription(Odometry, "/car_state/odom", self.odom_cb, 1)
         self._wait_for_attr("current_position", "/car_state/odom")
 
         self.create_subscription(WpntArray, "/global_waypoints_scaled", self.glb_wpnts_cb, qos)
@@ -345,10 +352,10 @@ class StateMachine(Node):
         self._wait_for_attr("gb_wpnts", "/global_waypoints_scaled")
         self._wait_for_attr("overtake_wpnts", "/global_waypoints/overtaking")
 
-        self.create_subscription(Odometry, "/car_state/odom_frenet", self.frenet_pose_cb, qos)
+        self.create_subscription(Odometry, "/car_state/odom_frenet", self.frenet_pose_cb, 1)
         self.create_subscription(WpntArray, "/global_waypoints", self.glb_wpnts_og_cb, qos)
 
-        self.create_subscription(ObstacleArray, "/tracking/obstacles", self.obstacle_perception_cb, qos)
+        self.create_subscription(ObstacleArray, "/tracking/obstacles", self.obstacle_perception_cb, 1)
         self.create_subscription(
             PredictionArray, "/opponent_prediction/obstacles_pred", self.obstacle_prediction_cb, qos
         )
@@ -358,7 +365,7 @@ class StateMachine(Node):
             self.create_subscription(OTWpntArray, "/planner/avoidance/otwpnts", self.avoidance_cb, qos)
             if self.ot_planner == "sqp" or self.ot_planner == "lane_change":
                 self.create_subscription(
-                    OTWpntArray, "/planner/avoidance/static_otwpnts", self.static_avoidance_cb, qos
+                    OTWpntArray, "/planner/avoidance/static_otwpnts", self.static_avoidance_cb, 1
                 )
         if self.ot_planner == "sqp" or self.ot_planner == "lane_change":
             self.create_subscription(Float32MultiArray, "/planner/avoidance/merger", self.merger_cb, qos)
@@ -649,6 +656,15 @@ class StateMachine(Node):
     def static_avoidance_cb(self, data: OTWpntArray):
         if len(data.wpnts) != 0:
             self.update_velocity(data, self.cur_static_avoidance_wpnts.vel_planner_safety_factor)
+            # Slower when starting closer (goes with _check_static_start_gap), 0.8 to 3.0 m/s.
+            blocker = self._nearest_blocker(10.0)
+            v_cap = 3.0
+            if blocker is not None:
+                gap = (blocker.s_center - self.cur_s) % self.track_length
+                v_cap = min(max((gap - 1.3) / 0.8, 1.5), 4.0)
+            self._static_v_cap = v_cap
+            for wp in data.wpnts:
+                wp.vx_mps = min(wp.vx_mps, v_cap)
         self.static_avoidance_wpnts = data
 
     def start_wpnts_cb(self, data: OTWpntArray):
@@ -694,9 +710,11 @@ class StateMachine(Node):
             self.obstacles_perception = data.obstacles[:]
             self.obstacles = data.obstacles
             obstacles_in_interest = []
+            # On a short lap an obstacle just passed is almost one lap "ahead": look half a lap ahead at most.
+            horizon = min(self.interest_horizon_m, self.track_length / 2)
             for obs in data.obstacles:
                 gap = (obs.s_start - self.cur_s) % self.track_length
-                if gap < self.interest_horizon_m:
+                if gap < horizon:
                     obstacles_in_interest.append(obs)
             self.obstacles_in_interest = obstacles_in_interest
 
@@ -793,6 +811,12 @@ class StateMachine(Node):
         return False
 
     def _check_latest_wpnts(self, src_wpnts, wpnts_data: WaypointData):
+        if wpnts_data is self.cur_static_avoidance_wpnts:
+            # live-tunable: ros2 param set /state_machine static_avoidance_planner.latest_threshold
+            # A path made while the car moved less than 0.25 m is still usable: up to 1.0 s when stopped,
+            # latest_threshold again from 2.5 m/s.
+            base = self.get_planner_param("static_avoidance_planner", "latest_threshold")
+            wpnts_data.latest_threshold = max(base, min(1.0, 0.25 / max(abs(self.cur_vs), 0.01)))
         # Frozen cache: keep the captured path, do NOT replace it with fresh output.
         # Stay "available" as long as we are still on the held path (on_spline); once
         # the car runs off its tail the freeze naturally lapses to unavailable.
@@ -863,7 +887,12 @@ class StateMachine(Node):
                        "branch": None, "free_dist": None, "blocked": False}
 
                 if obs.is_static:
-                    if not wpnts_data.is_closed and gap > max_gap:
+                    # Room to stop: 0.3 s reaction + 3 m/s^2 braking + 1.5 m, at least 4 m.
+                    stop_gap = max(4.0, 1.5 + 0.3 * self.cur_vs + self.cur_vs ** 2 / 6.0)
+                    if wpnts_data is self.cur_static_avoidance_wpnts and gap > max(max_gap, stop_gap):
+                        # Behind the end of the avoidance path and still far: handled after this one.
+                        rec["branch"] = "static/next_obstacle"
+                    elif not wpnts_data.is_closed and gap > max_gap:
                         rec["branch"] = "static/beyond_path"
                         is_free = False
                         rec["blocked"] = True
@@ -1061,25 +1090,96 @@ class StateMachine(Node):
         else:
             return False
 
+    def _static_start_gap(self) -> float:
+        # Closer than this the car cannot steer around: stay stopped. The planner also predicts the drive.
+        # Relax entry by up to 0.5 m while moving. Keep the standstill floor
+        # and the original slope at higher speeds. Path speed caps are independent.
+        baseline = 1.0 + 0.7 * self.cur_vs
+        reduction = min(0.5, 0.30 * max(0.0, self.cur_vs))
+        return max(1.5, baseline - reduction)
+
+    def _nearest_blocker(self, max_gap_m):
+        # Closest obstacle straight ahead of the car itself (not of the raceline).
+        blocker, best = None, max_gap_m
+        for obs in self.cur_obstacles_in_interest:
+            gap = (obs.s_center - self.cur_s) % self.track_length
+            if gap < best and abs(obs.d_center - self.cur_d) < obs.size / 2 + 0.3:
+                blocker, best = obs, gap
+        return blocker
+
+    def _held_target(self):
+        # Target just dropped out: keep braking for it for up to 1 s if it was straight ahead.
+        obs, t_seen = getattr(self, "_last_target", (None, 0.0))
+        if obs is None or self.now_sec() - t_seen > 1.0:
+            return None
+        gap = (obs.s_center - self.cur_s) % self.track_length
+        ahead = gap < 6.0 and abs(obs.d_center - self.cur_d) < obs.size / 2 + 0.3
+        return obs if ahead else None
+
+    def _static_ot_fail(self, reason, detail="") -> bool:
+        self._static_ot_log(f"FAIL {reason}", detail)
+        return False
+
+    def _static_ot_log(self, event, detail=""):
+        # Each event at most once per second.
+        now = self.now_sec()
+        log_t = self.__dict__.setdefault("_static_log_t", {})
+        if now - log_t.get(event, 0.0) > 1.0:
+            log_t[event] = now
+            self.get_logger().info(f"[STATIC OT] {event} {detail}")
+
     def _check_static_overtaking_mode(self) -> bool:
-        if (
-            self.cur_vs < 3.0
-            and self._check_getting_closer(threshold_m=7.0)
-            and self._check_latest_wpnts(self.static_avoidance_wpnts, self.cur_static_avoidance_wpnts)
-            and self._check_free_frenet(self.cur_static_avoidance_wpnts)
-        ):
-            self.static_overtaking_mode = True
-            return True
-        else:
+        src, cache = self.static_avoidance_wpnts, self.cur_static_avoidance_wpnts
+        if not self.cur_vs < 3.0:
+            return self._static_ot_fail("SPEED", f"vs={self.cur_vs:.2f}")
+        required = self._static_start_gap()
+        blocker = self._nearest_blocker(required)
+        if blocker is not None:
+            gap = (blocker.s_center - self.cur_s) % self.track_length
+            return self._static_ot_fail(
+                "TOO_CLOSE", f"gap={gap:.2f} required={required:.2f} vs={self.cur_vs:.2f}")
+        if not self._check_getting_closer(threshold_m=7.0):
+            return self._static_ot_fail("GETTING_CLOSER")
+        if not self._check_latest_wpnts(src, cache):
+            if src is None or len(src.wpnts) == 0:
+                return self._static_ot_fail("EMPTY_PATH")
+            age = self.now_sec() - time_to_float(src.header.stamp)
+            if age > cache.latest_threshold:
+                return self._static_ot_fail("STALE_PATH", f"age={age:.2f} limit={cache.latest_threshold:.2f} vs={self.cur_vs:.2f}")
+            min_dist = np.min(np.linalg.norm(cache.array[:, 0:2] - self.current_position[:2], axis=1))
+            return self._static_ot_fail(
+                "OFF_SPLINE", f"min_dist={min_dist:.2f} limit={cache.on_spline_min_dist_thres_m} age={age:.2f}")
+        if not self._check_free_frenet(cache):
+            ref = cache.free_scaling_reference_distance_m
+            blocked = [(o["id"], o["gap"], o["free_dist"], round(cache.lateral_width_m * min(o["gap"] / ref, 1.0), 3))
+                       for o in cache.free_dbg["obs"] if o["blocked"]]
+            return self._static_ot_fail("COLLISION", f"(id,gap,free,required)={blocked}")
+        self._static_ot_log("SUCCESS", f"vs={self.cur_vs:.2f} v_cap={getattr(self, '_static_v_cap', 3.0):.2f}")
+        self.static_overtaking_mode = True
+        targets = self.behavior_strategy.overtaking_targets  # what the planner made this path for
+        self._static_ot_s = targets[0].s_center if len(targets) != 0 else None
+        return True
+
+    def _static_ot_done(self) -> bool:
+        # Obstacle passed and the car is back near the raceline (or 2.5 m further): no need to finish the slow path.
+        if getattr(self, "_static_ot_s", None) is None:
             return False
+        passed = (self.cur_s - self._static_ot_s) % self.track_length
+        return 0.5 < passed < self.track_length / 2 and (abs(self.cur_d) < 0.15 or passed > 2.5)
 
     def _check_overtaking_mode_sustainability(self) -> bool:
         if self.static_overtaking_mode:
-            if (
-                self._check_availability(self.static_avoidance_wpnts, self.cur_static_avoidance_wpnts)
-                and self._check_free_frenet(self.cur_static_avoidance_wpnts)
-            ):
+            cache = self.cur_static_avoidance_wpnts
+            if self._static_ot_done():
+                self._static_ot_log("DONE", f"vs={self.cur_vs:.2f} d={self.cur_d:.2f}")
+                return False
+            if not self._check_availability(self.static_avoidance_wpnts, cache):
+                self._static_ot_log("ABORT", f"path ended or lost vs={self.cur_vs:.2f} d={self.cur_d:.2f}")
+                return False
+            if self._check_free_frenet(cache):
                 return True
+            blocked = [(o["id"], o["gap"], o["free_dist"]) for o in cache.free_dbg["obs"] if o["blocked"]]
+            self._static_ot_log("ABORT", f"blocked (id,gap,free)={blocked} vs={self.cur_vs:.2f}")
         else:
             if self._check_availability(self.avoidance_wpnts, self.cur_avoidance_wpnts):
                 self.get_logger().debug("AVAILABLE")
@@ -1367,6 +1467,18 @@ class StateMachine(Node):
         self.debug_pub.publish(String(data=json.dumps(snap)))
 
     def _pub_local_wpnts(self, wpts):
+        loc_wpnts = WpntArray()
+        loc_wpnts.wpnts = wpts if wpts is not None else []
+        loc_wpnts.header.stamp = self.get_clock().now().to_msg()
+        loc_wpnts.header.frame_id = "map"
+        self.loc_wpnt_pub.publish(loc_wpnts)
+
+        # RViz markers cost more CPU than the path itself, so draw them at ~5 Hz only.
+        now = time.monotonic()
+        if now - self._last_draw < MARKER_PERIOD:
+            return
+        self._last_draw = now
+
         # DELETEALL as the first element of the SAME array (atomic clear+draw in
         # one message) instead of a separate publish, so RViz2 doesn't flicker.
         # Net result matches ROS1 (clear stale markers, then draw the new ones).
@@ -1375,11 +1487,6 @@ class StateMachine(Node):
         del_mrk.header.stamp = self.get_clock().now().to_msg()
         del_mrk.action = Marker.DELETEALL
         loc_markers.markers.append(del_mrk)
-
-        loc_wpnts = WpntArray()
-        loc_wpnts.wpnts = wpts if wpts is not None else []
-        loc_wpnts.header.stamp = self.get_clock().now().to_msg()
-        loc_wpnts.header.frame_id = "map"
 
         for i, wpnt in enumerate(loc_wpnts.wpnts):
             mrk = Marker()
@@ -1397,7 +1504,6 @@ class StateMachine(Node):
             mrk.pose.orientation.w = 1.0
             loc_markers.markers.append(mrk)
 
-        self.loc_wpnt_pub.publish(loc_wpnts)
         self.vis_loc_wpnt_pub.publish(loc_markers)
 
     def visualize_state(self, state: str):
@@ -1612,16 +1718,39 @@ class StateMachine(Node):
         else:
             self.cur_state, self.local_wpnts_src = self.state_transitions[self.cur_state](self)
 
+        if (
+            self.cur_state in (StateType.GB_TRACK, StateType.RECOVERY, StateType.LOSTLINE)
+            and not self.force_gbtrack_state
+            and len(self.cur_obstacles_in_interest) == 0
+            and self._held_target() is not None
+        ):
+            # The obstacle we were braking for just vanished: keep braking, do not speed up yet.
+            self.cur_state = StateType.TRAILING
+
         if self.cur_state == StateType.TRAILING:
             # NOTE: check_ot_cloest_target() intentionally NOT called -- it promoted the
             # src to OVERTAKE while merely trailing (un-committed OT line). See
             # get_farthest_target for the rationale; overtaking is gated by the state.
             self.behavior_strategy.trailing_targets, self.local_wpnts_src = \
                 self.get_farthest_target(self.local_wpnts_src)
+            if len(self.behavior_strategy.trailing_targets) == 0:
+                blocker = self._nearest_blocker(4.0)
+                if blocker is not None:
+                    self.behavior_strategy.trailing_targets = [blocker]
+            if len(self.behavior_strategy.trailing_targets) != 0:
+                self._last_target = (self.behavior_strategy.trailing_targets[0], self.now_sec())
+            else:
+                held = self._held_target()
+                if held is not None:
+                    self.behavior_strategy.trailing_targets = [held]
+                    self._static_ot_log("HELD_TARGET", f"id={held.id}")
+                else:
+                    self._static_ot_log("TARGET_LOST", "speed limited to 1.5")
         else:
             self.behavior_strategy.trailing_targets = []
 
-        self.behavior_strategy.overtaking_targets = self.get_overtaking_target()
+        self.behavior_strategy.overtaking_targets = \
+            self.get_overtaking_target() or list(self.behavior_strategy.trailing_targets)
 
         # Rule 2 (source change): when the source switches to a different cache (e.g.
         # RECOVERY->GB as the car reaches the raceline), drop the cache we just left so
@@ -1660,6 +1789,12 @@ class StateMachine(Node):
         if not local_wpnts:
             self.local_wpnts_src = StateType.GB_TRACK
             local_wpnts = self.states[StateType.GB_TRACK](self)
+
+        if self.cur_state == StateType.TRAILING and len(self.behavior_strategy.trailing_targets) == 0:
+            # Target lost: never go back to raceline speed. Copies, the raceline itself is shared.
+            local_wpnts = [copy.copy(wp) for wp in local_wpnts]
+            for wp in local_wpnts:
+                wp.vx_mps = min(wp.vx_mps, 1.5)
 
         self._publish_debug(local_wpnts)
 

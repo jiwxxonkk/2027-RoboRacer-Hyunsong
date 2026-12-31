@@ -2,8 +2,8 @@ controller_manager:
   ros__parameters:
     t_clip_min: 1.2
     t_clip_max: 8.0
-    m_l1: 0.47
-    q_l1: -0.2
+    m_l1: 0.5
+    q_l1: 0.6
     speed_lookahead: 0.25
     lat_err_coeff: 1.0
     acc_scaler_for_steer: 1.0
@@ -42,5 +42,5 @@ controller_manager:
     ftg_disp_thresh: 0.5         # range jump that counts as a discontinuity [m]
     ftg_bubble_m: 0.3            # safety bubble blown at each disparity [m]
     ftg_steer_ema: 0.0           # steering low-pass 0..1 (0=off, higher=smoother)
-    ftg_max_steer: 0.45           # steering command clip [rad]
+    ftg_max_steer: 0.26           # steering command clip [rad]
     save_params: false

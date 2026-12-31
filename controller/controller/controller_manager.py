@@ -90,7 +90,7 @@ class ControllerManager(Node):
         self.timer = None
 
         self.use_sim = self._get_param('sim', False)
-        self.wheelbase = self._get_param('wheelbase', 0.321)
+        self.wheelbase = self._get_param('wheelbase', 0.36)
         self.measuring = self._get_param('measure', False)
         self.state_machine_rate = self._get_param('state_machine_rate', 40)
 
@@ -142,7 +142,7 @@ class ControllerManager(Node):
         )
 
         # Subscribers
-        self.create_subscription(BehaviorStrategy, '/behavior_strategy', self.behavior_cb, 10)
+        self.create_subscription(BehaviorStrategy, '/behavior_strategy', self.behavior_cb, 1)
         self.create_subscription(Odometry, '/car_state/odom', self.odom_cb, 1)
         self.create_subscription(Imu, '/imu/data', self.imu_cb, 10)
         self.create_subscription(Odometry, '/car_state/odom_frenet', self.car_state_frenet_cb, 10)
@@ -411,6 +411,11 @@ class ControllerManager(Node):
             self.position_in_map_frenet,
             self.acc_now,
             self.track_length)
+
+        # The far-from-path rule returns 2.0 m/s; it must not raise a braking/avoidance command.
+        command = self.controller.speed_command
+        if self.state in ("TRAILING", "OVERTAKE") and command is not None and np.isfinite(command):
+            speed = min(speed, max(command, 0))
 
         self.set_lookahead_marker(L1_point, 100)
         self.visualize_steering(steering_angle)

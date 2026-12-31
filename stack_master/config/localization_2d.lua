@@ -30,4 +30,5 @@ POSE_GRAPH.constraint_builder.sampling_ratio = 0.05
 POSE_GRAPH.constraint_builder.max_constraint_distance = 3.
 TRAJECTORY_BUILDER_2D.motion_filter.max_angle_radians = math.rad(1.)
 
+options.use_odometry = true
 return options

@@ -27,6 +27,9 @@ from transforms3d.euler import quat2euler
 from grid_filter.grid_filter import GridFilter
 import trajectory_planning_helpers as tph
 
+# Seconds between RViz marker updates (display only; paths are published every loop).
+MARKER_PERIOD = 0.2
+
 
 class ObstacleSpliner(Node):
     """
@@ -45,6 +48,9 @@ class ObstacleSpliner(Node):
         - `/planner/avoidance/propagated_obs`: Publishes markers for the propagated obstacle.
         - `/planner/avoidance/latency`: Publishes the latency of the spliner node. (only if measuring is enabled)
     """
+
+    _last_draw = -1.0  # time.monotonic() of the last marker update
+    _draw = True       # draw markers in the current loop
 
     def __init__(self):
         """
@@ -333,6 +339,7 @@ class ObstacleSpliner(Node):
     def loop(self):
         if self.measuring:
             start = time.perf_counter()
+        self._draw = self._markers_due()
         # Sample data
         gb_scaled_wpnts = self.gb_scaled_wpnts.wpnts
 
@@ -352,7 +359,8 @@ class ObstacleSpliner(Node):
             latency_msg.data = float(1 / (end - start))
             self.latency_pub.publish(latency_msg)
         self.recovery_wpnts_pub.publish(wpnts)
-        self.mrks_pub.publish(mrks)
+        if self._draw:
+            self.mrks_pub.publish(mrks)
 
         # OT-blended recovery: keep the first ~1 m of the OT path, then spline to GB.
         # Published every loop; empty when no OT path exists so the state machine
@@ -372,11 +380,20 @@ class ObstacleSpliner(Node):
         blended_del.header.stamp = self.get_clock().now().to_msg()
         blended_del.action = Marker.DELETEALL
         blended_mrks.markers.insert(0, blended_del)
-        self.ot_blended_mrks_pub.publish(blended_mrks)
+        if self._draw:
+            self.ot_blended_mrks_pub.publish(blended_mrks)
 
     #########
     # UTILS #
     #########
+    def _markers_due(self) -> bool:
+        """RViz markers cost more CPU than the path itself, so draw them at ~5 Hz only."""
+        now = time.monotonic()
+        if now - self._last_draw < MARKER_PERIOD:
+            return False
+        self._last_draw = now
+        return True
+
     def wait_for_messages(self):
         self.get_logger().info(f"[{self.name}] Waiting for messages and services...")
         waitlist = [self.gb_wpnts, self.gb_scaled_wpnts, self.cur_x, self.cur_s]
@@ -602,10 +619,12 @@ class ObstacleSpliner(Node):
                 self.xyv_to_wpnts(x=samples[i, 0], y=samples[i, 1], s=s_[i], d=d_[i], v=vi, psi=psi_[i] + np.pi / 2, kappa=kappa_[i], wpnts=wpnts)
             )
             mrk_rgb = (0.0, 0.0, 1.0) if seed is not None else None  # blue for OT-blended
-            mrks.markers.append(self.xyv_to_markers(x=samples[i, 0], y=samples[i, 1], v=vi, mrks=mrks, rgb=mrk_rgb))
+            if self._draw:
+                mrks.markers.append(self.xyv_to_markers(x=samples[i, 0], y=samples[i, 1], v=vi, mrks=mrks, rgb=mrk_rgb))
 
         # Debug: visualize every spline sample colored by bounds check
-        self._publish_spline_samples_markers(samples, bounds_check_results)
+        if self._draw:
+            self._publish_spline_samples_markers(samples, bounds_check_results)
 
         # Fill the rest of OTWpnts
         wpnts.header.stamp = self.get_clock().now().to_msg()

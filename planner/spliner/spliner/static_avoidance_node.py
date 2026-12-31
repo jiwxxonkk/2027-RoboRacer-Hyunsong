@@ -33,6 +33,23 @@ SMOOTH_OTWPNTS_WINDOW = 51       # Savitzky-Golay window (must be odd)
 SMOOTH_OTWPNTS_POLYORDER = 2
 GB_BLEND_LEN = 40                # waypoints over which to quad-ease back onto the GB line
 
+# Seconds between RViz marker updates (display only; paths are published every loop).
+MARKER_PERIOD = 0.2
+
+
+# Avoidance shapes, short ones first, tried until the car can drive one between walls and obstacle:
+# (use the other side, full offset from [m] before the obstacle, to [m] after it, return length [m])
+AVOID_SHAPES = [
+    (False, 0.4, 0.4, 1.5), (False, 0.4, 0.4, 2.5), (False, 0.8, 0.8, 1.5), (False, 0.2, 0.2, 1.5),
+    (True, 0.4, 0.4, 1.5), (True, 0.4, 0.4, 2.5), (True, 0.8, 0.8, 1.5), (True, 0.2, 0.2, 1.5),
+]
+MIN_PATH_GAP = 0.3  # path to obstacle edge [m]: half the 0.4 m ego width + 0.1 m
+MIN_DRIVE_GAP = 0.2  # same for the predicted drive of the car centre: half the ego width
+
+# Read-only copy of the controller's L1 settings, only used to predict how the car follows a path.
+L1_GAIN, L1_OFFSET, L1_MIN = 0.5, 0.6, 1.2
+WHEELBASE, MAX_STEER, STEER_DELAY = 0.36, 0.45, 0.17
+
 
 class ObstacleSpliner(Node):
     """
@@ -52,6 +69,11 @@ class ObstacleSpliner(Node):
         - `/planner/avoidance/propagated_obs`: Publishes markers for the propagated obstacle.
         - `/planner/avoidance/latency`: Publishes the latency of the spliner node. (only if measuring is enabled)
     """
+
+    _last_draw = -1.0  # time.monotonic() of the last marker update
+    _draw = True       # draw markers in the current loop
+    _last_obs_id = None         # static obstacle of the last successful path
+    _last_success_shape = None  # its index in AVOID_SHAPES
 
     def __init__(self):
         """
@@ -118,9 +140,9 @@ class ObstacleSpliner(Node):
         self.add_on_set_parameters_callback(self.dyn_param_cb)
 
         # Subscribe to the topics
-        self.create_subscription(BehaviorStrategy, "/behavior_strategy", self.behavior_cb, 10)
-        self.create_subscription(Odometry, "/car_state/odom_frenet", self.state_frenet_cb, 10)
-        self.create_subscription(Odometry, "/car_state/odom", self.state_cb, 10)
+        self.create_subscription(BehaviorStrategy, "/behavior_strategy", self.behavior_cb, 1)
+        self.create_subscription(Odometry, "/car_state/odom_frenet", self.state_frenet_cb, 1)
+        self.create_subscription(Odometry, "/car_state/odom", self.state_cb, 1)
         self.create_subscription(WpntArray, "/global_waypoints", self.gb_cb, 10)
         self.create_subscription(WpntArray, "/global_waypoints_scaled", self.gb_scaled_cb, 10)
 
@@ -233,6 +255,8 @@ class ObstacleSpliner(Node):
             self.obs_in_interest = data.overtaking_targets[0]
         else:
             self.obs_in_interest = None
+            self._last_obs_id = None
+            self._last_success_shape = None
 
     def state_frenet_cb(self, data: Odometry):
         self.cur_s = data.pose.pose.position.x
@@ -266,6 +290,7 @@ class ObstacleSpliner(Node):
     def loop(self):
         if self.measuring:
             start = time.perf_counter()
+        self._draw = self._markers_due()
         # Sample data
         gb_scaled_wpnts = self.gb_scaled_wpnts.wpnts
         wpnts = OTWpntArray()
@@ -286,11 +311,20 @@ class ObstacleSpliner(Node):
             end = time.perf_counter()
             self.latency_pub.publish(Float32(data=float(end - start)))
         self.evasion_pub.publish(wpnts)
-        self.mrks_pub.publish(mrks)
+        if self._draw:
+            self.mrks_pub.publish(mrks)
 
     #########
     # UTILS #
     #########
+    def _markers_due(self) -> bool:
+        """RViz markers cost more CPU than the path itself, so draw them at ~5 Hz only."""
+        now = time.monotonic()
+        if now - self._last_draw < MARKER_PERIOD:
+            return False
+        self._last_draw = now
+        return True
+
     def wait_for_messages(self):
         self.get_logger().info(f"[{self.name}] Waiting for messages and services...")
         waitlist = [self.cur_s, self.cur_x, self.gb_wpnts, self.gb_scaled_wpnts]
@@ -310,7 +344,8 @@ class ObstacleSpliner(Node):
         self.get_logger().info(f"[{self.name}] initialized FrenetConverter object")
         return converter
 
-    def _more_space(self, obstacle: Obstacle, gb_wpnts: List[Any], obs_s_idx: int) -> Tuple[str, float]:
+    def _more_space(self, obstacle: Obstacle, gb_wpnts: List[Any], obs_s_idx: int,
+                    other: bool) -> Tuple[str, float]:
         # Evade toward the side with more empty space. f1tenth frenet: +d is LEFT, -d is RIGHT.
         # gb_wp.d_left / gb_wp.d_right are POSITIVE wall distances (widths), so the left wall
         # sits at signed +d_left and the right wall at signed -d_right. Obstacle edges =
@@ -331,6 +366,8 @@ class ObstacleSpliner(Node):
             side = "right"          # -d
         else:
             side = "left" if pos_gap >= neg_gap else "right"
+        if other:
+            side = "right" if side == "left" else "left"
 
         if side == "left":
             d_apex = (obstacle.d_center + obs_radius) + self.evasion_dist
@@ -346,6 +383,54 @@ class ObstacleSpliner(Node):
         return side, d_apex
 
     def do_spline(self, obs: Obstacle, gb_wpnts: WpntArray) -> Tuple[WpntArray, MarkerArray]:
+        # Same static obstacle as before: try the shape that worked last time first,
+        # so the path does not jump between shapes while driving around it.
+        order = list(range(len(AVOID_SHAPES)))
+        if not obs.is_static:
+            order = [0]
+        elif obs.id == self._last_obs_id and self._last_success_shape in order:
+            order.remove(self._last_success_shape)
+            order.insert(0, self._last_success_shape)
+
+        for attempt, i in enumerate(order):
+            wpnts, mrks = self._try_spline(obs, gb_wpnts, AVOID_SHAPES[i], first=(attempt == 0))
+            if len(wpnts.wpnts) != 0:
+                self._last_obs_id = obs.id if obs.is_static else None
+                self._last_success_shape = i if obs.is_static else None
+                self.get_logger().info(f"[{self.name}]: avoidance shape {i}", throttle_duration_sec=1.0)
+                return wpnts, mrks
+
+        self._last_obs_id = None
+        self._last_success_shape = None
+        return wpnts, mrks
+
+    def _drive_is_clear(self, path: np.ndarray, obs_xy: np.ndarray, obs_radius: float, gap: float) -> bool:
+        """Predict the car driving `path` with its L1 steering; False if it would cut into obstacle or wall."""
+        dt = 0.05
+        x, y, yaw, v = self.cur_x, self.cur_y, self.cur_yaw, max(self.cur_vs, 0.0)
+        v_cap = min(max((gap - 1.3) / 0.8, 1.5), 4.0)  # same cap as static_avoidance_cb in the state machine
+        steers = [0.0] * int(round(STEER_DELAY / dt))
+        idx, dist = 0, 0.0
+        while dist < gap + 3.5:
+            near = path[idx:idx + 15]
+            idx += int(np.argmin((near[:, 0] - x) ** 2 + (near[:, 1] - y) ** 2))
+            l1 = max(L1_GAIN * v + L1_OFFSET, L1_MIN)
+            tx, ty = path[min(idx + int(l1 / 0.1), len(path) - 1)]
+            angle = np.arctan2(ty - y, tx - x) - yaw
+            steer = np.arctan(2 * WHEELBASE * np.sin(angle) / max(np.hypot(tx - x, ty - y), 0.1))
+            steers.append(min(max(steer, -MAX_STEER), MAX_STEER))
+            v += min(max(v_cap - v, -3.0 * dt), 3.0 * dt)
+            x += v * np.cos(yaw) * dt
+            y += v * np.sin(yaw) * dt
+            yaw += v / WHEELBASE * np.tan(steers.pop(0)) * dt
+            dist += v * dt
+            if np.hypot(x - obs_xy[0], y - obs_xy[1]) - obs_radius < MIN_DRIVE_GAP:
+                return False
+            if not self.map_filter.is_point_inside(x, y):
+                return False
+        return True
+
+    def _try_spline(self, obs: Obstacle, gb_wpnts: WpntArray, shape, first: bool) -> Tuple[WpntArray, MarkerArray]:
         """
         Creates an evasion trajectory for a static obstacle by splining between current pose and post-apex points.
 
@@ -372,17 +457,24 @@ class ObstacleSpliner(Node):
 
             obs_s_idx = int(obs.s_center / wpnt_dist) % self.gb_max_idx
 
-            more_space, d_apex = self._more_space(obs, gb_wpnts, obs_s_idx)
-            s_list = [obs.s_center]
-            d_list = [d_apex]
-
-            post_dist = min(min(max(pre_dist, self.post_min_dist), self.post_max_dist), self.gb_max_s / 2)
+            other, lead, hold, post_dist = shape
+            more_space, d_apex = self._more_space(obs, gb_wpnts, obs_s_idx, other)
+            # Reach the full offset before the obstacle and keep it after, so the
+            # unchanged L1 lookahead does not cut the corner towards the obstacle.
+            s_list, d_list = [], []
+            for s_flat in (obs.s_center - min(lead, 0.4 * pre_dist), obs.s_center + hold):
+                wall = gb_wpnts[int(s_flat / wpnt_dist) % self.gb_max_idx]
+                d_flat = min(d_apex, max(wall.d_left - 0.3, 0.0)) if d_apex >= 0 \
+                    else max(d_apex, -max(wall.d_right - 0.3, 0.0))
+                s_list.append(s_flat)
+                d_list.append(d_flat)
+            s_hold = s_list[-1]
 
             num_post_ref = int((post_dist // self.sampling_dist)) + 1
 
             for i in range(num_post_ref):
-                s_list.append(obs.s_center + post_dist * ((i + 1) / num_post_ref))
-                d_list.append((d_apex * (1 - (i + 1) / num_post_ref)))
+                s_list.append(s_hold + post_dist * ((i + 1) / num_post_ref))
+                d_list.append((d_flat * (1 - (i + 1) / num_post_ref)))
 
             s_array = np.array(s_list)
             d_array = np.array(d_list)
@@ -463,7 +555,8 @@ class ObstacleSpliner(Node):
 
             # Quad-ease the spline tail onto the GB line so the handoff to xy_additional is smooth.
             if SMOOTH_OTWPNTS and len(samples) > 0:
-                blend_to_gb_len = min(GB_BLEND_LEN, len(samples) - 1)
+                n_after_hold = int(np.sum(s > d[2]))  # samples after the flat part
+                blend_to_gb_len = min(GB_BLEND_LEN, len(samples) - 1, n_after_hold // 2)
                 for bi in range(blend_to_gb_len):
                     idx = len(samples) - blend_to_gb_len + bi
                     t = (bi + 1) / (blend_to_gb_len + 1)
@@ -475,6 +568,23 @@ class ObstacleSpliner(Node):
                     samples[idx] = samples[idx] * (1 - w) + target_pt * w
 
             samples = np.vstack([samples, xy_additional])
+
+            # Reject before the expensive part: walls, then distance to the obstacle.
+            if not all(self.map_filter.is_point_inside(x, y) for x, y in samples):
+                self.get_logger().info(
+                    f"[{self.name}]: Evasion trajectory too close to TRACKBOUNDS",
+                    throttle_duration_sec=2,
+                )
+                if first and self._draw:
+                    self._publish_spline_samples_markers(
+                        samples, [self.map_filter.is_point_inside(x, y) for x, y in samples])
+                return wpnts, mrks
+            obs_xy = np.asarray(self.converter.get_cartesian(
+                np.array([obs.s_center]), np.array([obs.d_center]))).reshape(-1)[:2]
+            if np.min(np.linalg.norm(samples - obs_xy, axis=1)) - obs.size / 2 < MIN_PATH_GAP:
+                return wpnts, mrks
+            if not self._drive_is_clear(samples, obs_xy, obs.size / 2, pre_dist):
+                return wpnts, mrks
 
             s_, d_ = self.converter.get_frenet(samples[:, 0], samples[:, 1])
 
@@ -506,10 +616,12 @@ class ObstacleSpliner(Node):
                 wpnts.wpnts.append(
                     self.xyv_to_wpnts(x=samples[i, 0], y=samples[i, 1], s=s_[i], d=d_[i], v=2, psi=psi_[i] + np.pi / 2, kappa=kappa_[i], wpnts=wpnts)
                 )
-                mrks.markers.append(self.xyv_to_markers(x=samples[i, 0], y=samples[i, 1], v=vi, mrks=mrks))
+                if self._draw:
+                    mrks.markers.append(self.xyv_to_markers(x=samples[i, 0], y=samples[i, 1], v=vi, mrks=mrks))
 
             # Debug: visualize every spline sample colored by bounds check
-            self._publish_spline_samples_markers(samples, bounds_check_results)
+            if self._draw:
+                self._publish_spline_samples_markers(samples, bounds_check_results)
 
             # Fill the rest of OTWpnts
             if danger_flag:

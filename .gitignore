@@ -37,3 +37,7 @@ COLCON_IGNORE
 
 # lap_analyser lap-time logs (generated output; local only)
 race_utils/f110_utils/nodes/lap_analyser/data/
+# Rosbag files
+*.mcap
+*.db3
+global_test_*/
